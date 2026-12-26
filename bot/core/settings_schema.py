@@ -58,6 +58,8 @@ GUILD_SETTING_SCHEMA: dict[str, SettingSpec] = {
                                   "Acción del automod", ("delete_warn", "delete", "warn")),
     "ai_channel_id": SettingSpec("int", 0,
                                   "Canal donde la IA responde sin mención (ID, 0 = ninguno)"),
+    "ticket_category_id": SettingSpec("int", 0,
+                                      "Categoría para canales de tickets (ID, 0 = sin categoría)"),
 }
 
 

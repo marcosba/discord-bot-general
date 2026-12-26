@@ -36,6 +36,10 @@ class FakeActions:
         self.roles_removed: list[tuple[int, int, int]] = []
         self.members: dict[tuple[int, int], MemberSnapshot] = {}
         self.roles: dict[tuple[int, int], str] = {}
+        self.reactions_added: list[tuple[int, int, str]] = []
+        self.channels_created: list[tuple] = []
+        self.channels_closed: list[tuple[int, int]] = []
+        self._next_channel_id = 5000
 
     def bot_role_position(self, guild_id):
         return self.bot_position
@@ -78,6 +82,20 @@ class FakeActions:
     async def list_roles(self, guild_id):
         return [(rid, name, 1) for (g, rid), name in self.roles.items() if g == guild_id]
 
+    async def add_reaction(self, channel_id, message_id, emoji):
+        self.reactions_added.append((int(channel_id), int(message_id), emoji))
+        return True
+
+    async def create_channel(self, guild_id, name, category_id, owner_id, topic):
+        self._next_channel_id += 1
+        cid = self._next_channel_id
+        self.channels_created.append((guild_id, name, category_id, owner_id, topic, cid))
+        return cid
+
+    async def close_channel(self, channel_id, owner_id):
+        self.channels_closed.append((int(channel_id), int(owner_id)))
+        return True
+
     def texts(self) -> str:
         return "\n".join(t for _, t in self.sent)
 
@@ -107,7 +125,7 @@ def make_app(*, ai_enabled: bool = False, providers: tuple = (),
         ai=ai,
         database_path=":memory:",
         modules=modules or ("core_admin", "moderation", "roles", "utility",
-                            "welcome", "audit", "ai_chat"),
+                            "welcome", "audit", "ai_chat", "tickets"),
     )
     app = build_context(cfg)
     app.actions = actions or FakeActions()

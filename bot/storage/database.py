@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS guild_settings (
@@ -64,6 +64,98 @@ CREATE TABLE IF NOT EXISTS audit_log (
     details TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reaction_roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    emoji_key TEXT NOT NULL,
+    emoji_raw TEXT NOT NULL DEFAULT '',
+    role_id INTEGER NOT NULL,
+    created_by INTEGER,
+    created_at REAL NOT NULL,
+    UNIQUE(guild_id, channel_id, message_id, emoji_key)
+);
+CREATE TABLE IF NOT EXISTS tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',   -- open|closed
+    created_at REAL NOT NULL,
+    closed_at REAL,
+    closed_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_tickets_open
+    ON tickets(guild_id, owner_id, status);
+CREATE TABLE IF NOT EXISTS polls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL DEFAULT 0,
+    channel_id INTEGER NOT NULL,
+    question TEXT NOT NULL,
+    options_json TEXT NOT NULL DEFAULT '[]',
+    author_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',   -- open|closed
+    created_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_polls_one_open
+    ON polls(guild_id, channel_id) WHERE status='open';
+CREATE TABLE IF NOT EXISTS poll_votes (
+    poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    choice INTEGER NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (poll_id, user_id)
+);
+"""
+
+# Paso v1 -> v2 (solo las tablas nuevas; IF NOT EXISTS hace idempotente)
+_SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS reaction_roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    emoji_key TEXT NOT NULL,
+    emoji_raw TEXT NOT NULL DEFAULT '',
+    role_id INTEGER NOT NULL,
+    created_by INTEGER,
+    created_at REAL NOT NULL,
+    UNIQUE(guild_id, channel_id, message_id, emoji_key)
+);
+CREATE TABLE IF NOT EXISTS tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    owner_id INTEGER NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at REAL NOT NULL,
+    closed_at REAL,
+    closed_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_tickets_open
+    ON tickets(guild_id, owner_id, status);
+CREATE TABLE IF NOT EXISTS polls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL DEFAULT 0,
+    channel_id INTEGER NOT NULL,
+    question TEXT NOT NULL,
+    options_json TEXT NOT NULL DEFAULT '[]',
+    author_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_polls_one_open
+    ON polls(guild_id, channel_id) WHERE status='open';
+CREATE TABLE IF NOT EXISTS poll_votes (
+    poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    choice INTEGER NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (poll_id, user_id)
+);
 """
 
 
@@ -84,10 +176,15 @@ class Database:
     def _migrate(self) -> None:
         with self._lock:
             version = self._conn.execute("PRAGMA user_version").fetchone()[0]
-            if version < SCHEMA_VERSION:
+            if version < 1:
                 self._conn.executescript(_SCHEMA)
-                self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                self._conn.commit()
+                self._conn.execute("PRAGMA user_version = 1")
+                version = 1
+            if version < 2:
+                self._conn.executescript(_SCHEMA_V2)
+                self._conn.execute("PRAGMA user_version = 2")
+                version = 2
+            self._conn.commit()
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.commit()

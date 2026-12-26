@@ -172,3 +172,183 @@ class AuditLog:
             "SELECT * FROM audit_log WHERE guild_id=? ORDER BY id DESC LIMIT ?",
             (guild_id, limit))
         return [dict(r) for r in rows]
+
+
+@dataclass(frozen=True)
+class ReactionRole:
+    id: int
+    channel_id: int
+    message_id: int
+    emoji_key: str
+    emoji_raw: str
+    role_id: int
+
+
+class ReactionRoles:
+    """emoji_key: forma normalizada ('custom:<id>' o el carácter unicode)."""
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, guild_id: int, channel_id: int, message_id: int, emoji_key: str,
+            emoji_raw: str, role_id: int, actor_id: int | None) -> int:
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO reaction_roles(guild_id,channel_id,message_id,emoji_key,"
+                "emoji_raw,role_id,created_by,created_at) VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(guild_id,channel_id,message_id,emoji_key) DO UPDATE SET "
+                "emoji_raw=excluded.emoji_raw, role_id=excluded.role_id",
+                (guild_id, channel_id, message_id, emoji_key, emoji_raw,
+                 role_id, actor_id, time.time()))
+            return int(cur.lastrowid)
+
+    def remove(self, guild_id: int, channel_id: int, message_id: int,
+               emoji_key: str) -> bool:
+        return self.db.execute(
+            "DELETE FROM reaction_roles WHERE guild_id=? AND channel_id=? "
+            "AND message_id=? AND emoji_key=?",
+            (guild_id, channel_id, message_id, emoji_key)) > 0
+
+    def find(self, guild_id: int, channel_id: int, message_id: int,
+             emoji_key: str) -> ReactionRole | None:
+        row = self.db.query_one(
+            "SELECT * FROM reaction_roles WHERE guild_id=? AND channel_id=? "
+            "AND message_id=? AND emoji_key=?",
+            (guild_id, channel_id, message_id, emoji_key))
+        return self._to(row) if row else None
+
+    def list_for_message(self, guild_id: int, channel_id: int,
+                         message_id: int) -> list[ReactionRole]:
+        rows = self.db.query(
+            "SELECT * FROM reaction_roles WHERE guild_id=? AND channel_id=? "
+            "AND message_id=? ORDER BY emoji_key",
+            (guild_id, channel_id, message_id))
+        return [self._to(r) for r in rows]
+
+    def list_for_guild(self, guild_id: int, limit: int = 50) -> list[ReactionRole]:
+        rows = self.db.query(
+            "SELECT * FROM reaction_roles WHERE guild_id=? ORDER BY id DESC LIMIT ?",
+            (guild_id, limit))
+        return [self._to(r) for r in rows]
+
+    @staticmethod
+    def _to(row) -> ReactionRole:
+        return ReactionRole(row["id"], row["channel_id"], row["message_id"],
+                            row["emoji_key"], row["emoji_raw"], row["role_id"])
+
+
+@dataclass(frozen=True)
+class Ticket:
+    id: int
+    guild_id: int
+    channel_id: int
+    owner_id: int
+    topic: str
+    status: str
+    created_at: float
+
+
+class Tickets:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, guild_id: int, channel_id: int, owner_id: int, topic: str) -> int:
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO tickets(guild_id,channel_id,owner_id,topic,created_at) "
+                "VALUES(?,?,?,?,?)",
+                (guild_id, channel_id, owner_id, topic[:200], time.time()))
+            return int(cur.lastrowid)
+
+    def open_for_owner(self, guild_id: int, owner_id: int) -> Ticket | None:
+        row = self.db.query_one(
+            "SELECT * FROM tickets WHERE guild_id=? AND owner_id=? AND status='open' "
+            "ORDER BY id DESC LIMIT 1", (guild_id, owner_id))
+        return self._to(row) if row else None
+
+    def by_channel(self, guild_id: int, channel_id: int) -> Ticket | None:
+        row = self.db.query_one(
+            "SELECT * FROM tickets WHERE guild_id=? AND channel_id=? "
+            "ORDER BY id DESC LIMIT 1", (guild_id, channel_id))
+        return self._to(row) if row else None
+
+    def list_open(self, guild_id: int, limit: int = 25) -> list[Ticket]:
+        rows = self.db.query(
+            "SELECT * FROM tickets WHERE guild_id=? AND status='open' "
+            "ORDER BY id DESC LIMIT ?", (guild_id, limit))
+        return [self._to(r) for r in rows]
+
+    def close(self, ticket_id: int, closed_by: int) -> bool:
+        return self.db.execute(
+            "UPDATE tickets SET status='closed', closed_at=?, closed_by=? "
+            "WHERE id=? AND status='open'",
+            (time.time(), closed_by, ticket_id)) > 0
+
+    @staticmethod
+    def _to(row) -> Ticket:
+        return Ticket(row["id"], row["guild_id"], row["channel_id"], row["owner_id"],
+                      row["topic"], row["status"], row["created_at"])
+
+
+@dataclass(frozen=True)
+class Poll:
+    id: int
+    guild_id: int
+    channel_id: int
+    question: str
+    options: tuple[str, ...]
+    author_id: int
+    status: str
+
+
+class Polls:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def create(self, guild_id: int, channel_id: int, question: str,
+               options: list[str], author_id: int) -> int:
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO polls(guild_id,channel_id,question,options_json,"
+                "author_id,created_at) VALUES(?,?,?,?,?,?)",
+                (guild_id, channel_id, question, json.dumps(options, ensure_ascii=False),
+                 author_id, time.time()))
+            return int(cur.lastrowid)
+
+    def active_for_channel(self, guild_id: int, channel_id: int) -> Poll | None:
+        row = self.db.query_one(
+            "SELECT * FROM polls WHERE guild_id=? AND channel_id=? AND status='open' "
+            "ORDER BY id DESC LIMIT 1", (guild_id, channel_id))
+        return self._to(row) if row else None
+
+    def record_vote(self, poll_id: int, user_id: int, choice: int) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO poll_votes(poll_id,user_id,choice,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(poll_id,user_id) DO UPDATE SET choice=excluded.choice, "
+                "updated_at=excluded.updated_at",
+                (poll_id, user_id, choice, time.time()))
+
+    def results(self, poll: Poll) -> list[int]:
+        counts = [0] * len(poll.options)
+        rows = self.db.query(
+            "SELECT choice, COUNT(*) AS n FROM poll_votes WHERE poll_id=? GROUP BY choice",
+            (poll.id,))
+        for r in rows:
+            idx = int(r["choice"]) - 1
+            if 0 <= idx < len(counts):
+                counts[idx] = int(r["n"])
+        return counts
+
+    def close(self, poll_id: int) -> bool:
+        return self.db.execute(
+            "UPDATE polls SET status='closed' WHERE id=? AND status='open'",
+            (poll_id,)) > 0
+
+    @staticmethod
+    def _to(row) -> Poll:
+        try:
+            options = tuple(json.loads(row["options_json"] or "[]"))
+        except json.JSONDecodeError:
+            options = ()
+        return Poll(row["id"], row["guild_id"], row["channel_id"], row["question"],
+                    options, row["author_id"], row["status"])

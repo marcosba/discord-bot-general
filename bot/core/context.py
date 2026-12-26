@@ -20,12 +20,15 @@ if TYPE_CHECKING:  # evita ciclo: BotContext importa módulos → core
 class CommandContext:
     def __init__(self, app: "BotContext", message: IncomingMessage,
                  command_name: str = "", args: list[str] | None = None,
-                 raw_args: str = ""):
+                 raw_args: str = "", reply_fn=None):
         self.app = app
         self.message = message
         self.command_name = command_name
         self.args = args or []
         self.raw_args = raw_args
+        # Slash commands: el adaptador captura las respuestas en vez de
+        # enviarlas al canal (ver Engine.invoke_command).
+        self._reply_fn = reply_fn
 
     # -- atajos ------------------------------------------------------------
     @property
@@ -68,7 +71,11 @@ class CommandContext:
         self.app.audit(self.guild_id, self.author.user_id, action, target_id, details)
 
     async def reply(self, text: str) -> None:
-        if self.actions is not None and text:
+        if not text:
+            return
+        if self._reply_fn is not None:
+            await self._reply_fn(text)
+        elif self.actions is not None:
             await self.actions.send_message(self.channel_id, text)
 
     # -- objetivos ----------------------------------------------------------

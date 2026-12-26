@@ -13,6 +13,7 @@ from .base import Module
 from .core_admin import CoreAdminModule
 from .moderation import ModerationModule
 from .roles import RolesModule
+from .tickets import TicketsModule
 from .utility import ReminderScheduler, UtilityModule
 from .welcome import WelcomeModule
 
@@ -24,6 +25,7 @@ ALL_MODULES: dict[str, type[Module]] = {
     "welcome": WelcomeModule,
     "audit": AuditModule,
     "ai_chat": AIChatModule,
+    "tickets": TicketsModule,
 }
 
 __all__ = ["ALL_MODULES", "Module", "ReminderScheduler", "load_modules"]

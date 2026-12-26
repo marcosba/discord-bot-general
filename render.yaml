@@ -1,0 +1,51 @@
+# Blueprint de Render — discord-bot-general
+#
+# Opción recomendada: Background Worker 24/7 (proceso websocket, sin puerto).
+# Al crear el servicio desde el repo, Render detecta este archivo y pide
+# los valores con `sync: false` (secretos) en el asistente.
+#
+# Alternativa Web Service: cambiar `type: worker` por `type: web` y agregar
+#   healthCheckPath: /health
+# (el bot levanta un HTTP mínimo si existe $PORT). Ojo: el plan gratuito de
+# Web Service duerme tras inactividad y el bot se desconecta; como worker
+# 24/7 sí necesita un plan pago. Ver docs/RENDER.md.
+
+services:
+  - type: worker
+    name: discord-bot-general
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    branch: main
+    plan: starter
+    # region: frankfurt   # descomentar para fijar región (default: la de tu cuenta)
+
+    envVars:
+      # Token de Discord — Render lo pide en el asistente, NUNCA en el repo.
+      # Antes: intents SERVER MEMBERS + MESSAGE CONTENT activados en el portal.
+      - key: DISCORD_TOKEN
+        sync: false
+
+      # Overrides BOT_* (toman precedencia sobre config.toml si existiera)
+      - key: BOT_SLASH_COMMANDS
+        value: "true"        # requiere scope applications.commands al invitar
+      - key: BOT_AI_ENABLED
+        value: "false"       # true solo con un proveedor remoto configurado (ver guía)
+      - key: BOT_DATABASE_PATH
+        value: /app/data/bot.db
+      - key: BOT_LANGUAGE
+        value: es
+      - key: BOT_LOG_LEVEL
+        value: INFO
+
+      # Clave de un proveedor remoto OpenAI-compatible (solo si usás uno;
+      # debe coincidir con api_key_env del proveedor en el secret file):
+      # - key: OPENAI_API_KEY
+      #   sync: false
+
+    # Persistencia: sin disco, la SQLite se borra en cada deploy/reinicio.
+    # Requiere un plan que soporte discos persistentes.
+    disk:
+      name: discord-bot-data
+      mountPath: /app/data
+      sizeGB: 1

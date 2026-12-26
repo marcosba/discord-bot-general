@@ -29,3 +29,13 @@ class BotActions(Protocol):
     async def list_roles(self, guild_id: int) -> list[tuple[int, str, int]]:
         """[(role_id, nombre, posición)] — para resolver !iam por nombre."""
         ...
+    async def add_reaction(self, channel_id: int, message_id: int, emoji: str) -> bool:
+        """Reacciona a un mensaje (para sembrar roles por reacción)."""
+        ...
+    async def create_channel(self, guild_id: int, name: str, category_id: int,
+                             owner_id: int, topic: str) -> int:
+        """Crea un canal privado de ticket; devuelve el channel_id."""
+        ...
+    async def close_channel(self, channel_id: int, owner_id: int) -> bool:
+        """Cierra un ticket: le quita al dueño ver/enviar en su canal."""
+        ...

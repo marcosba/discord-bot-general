@@ -14,10 +14,9 @@ from datetime import timedelta
 import discord
 
 from ..core.chunking import split_discord_message
-from ..core.classifier import classify
+from ..core.models import IncomingMessage
 from ..core.engine import Engine
-from ..errors import CooldownActive, PermissionDenied, QuotaExceeded
-from ..core.templates import t as tpl
+from ..errors import PermissionDenied
 from ..modules.utility import ReminderScheduler
 from . import mappers
 
@@ -148,6 +147,8 @@ class DiscordActions:
         guild = self._guild(guild_id)
         target = await self._member(guild, user_id, fetch=True)
         self._assert_bot_can_act(guild, target)
+        if target.bot:
+            raise PermissionDenied("No asigno roles a otros bots.")
         role = guild.get_role(int(role_id))
         if role is None:
             raise PermissionDenied("No encuentro ese rol.")
@@ -176,6 +177,61 @@ class DiscordActions:
             return []
         return [(r.id, r.name, r.position) for r in guild.roles if not r.is_default()]
 
+    async def add_reaction(self, channel_id: int, message_id: int, emoji: str) -> bool:
+        try:
+            channel = await self._channel(channel_id)
+            msg = await channel.fetch_message(int(message_id))
+            await msg.add_reaction(discord.PartialEmoji.from_str(emoji))
+            return True
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException, ValueError):
+            return False
+
+    async def create_channel(self, guild_id: int, name: str, category_id: int,
+                             owner_id: int, topic: str) -> int:
+        guild = self._guild(guild_id)
+        category = guild.get_channel(int(category_id)) if category_id else None
+        if category_id and category is None:
+            raise PermissionDenied("La categoría de tickets configurada no existe.")
+        owner = await self._member(guild, owner_id, fetch=True)
+        if owner is None:
+            raise PermissionDenied("No encuentro al dueño del ticket en el servidor.")
+        overwrites: dict = {guild.default_role: discord.PermissionOverwrite(view_channel=False)}
+        user_over = discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, read_message_history=True)
+        overwrites[owner] = user_over
+        bot_member = self._bot_member(guild)
+        if bot_member is not None:
+            overwrites[bot_member] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, manage_messages=True,
+                read_message_history=True)
+        # Staff: rol con nombre habitual si existe (best-effort)
+        for role in guild.roles:
+            if role.name.lower() in {"moderación", "moderacion", "staff", "mods", "mod"}:
+                overwrites[role] = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, manage_messages=True,
+                    read_message_history=True)
+                break
+        channel = await guild.create_text_channel(
+            name=name[:100], category=category,
+            topic=(topic or "")[:100], overwrites=overwrites,
+            reason="Bot modular: canal de ticket")
+        return int(channel.id)
+
+    async def close_channel(self, channel_id: int, owner_id: int) -> bool:
+        try:
+            channel = await self._channel(channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                return False
+            guild = channel.guild
+            owner = guild.get_member(int(owner_id)) or discord.Object(id=int(owner_id))
+            overwrites = dict(channel.overwrites)
+            overwrites[owner] = discord.PermissionOverwrite(
+                view_channel=False, send_messages=False)
+            await channel.edit(overwrites=overwrites, reason="Bot modular: ticket cerrado")
+            return True
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return False
+
 
 class BotClient(discord.Client):
     def __init__(self, app):
@@ -189,61 +245,333 @@ class BotClient(discord.Client):
         self.engine = Engine(app)
         self._scheduler_task: asyncio.Task | None = None
         self._tree = None
+        self._slash_done = False
 
     async def setup_hook(self) -> None:
         # Recordatorios persistentes (loop propio, aislado del gateway)
         self._scheduler_task = asyncio.create_task(
             ReminderScheduler(self.app).run(), name="reminders")
-        if self.app.config.discord.slash_commands:
-            try:
+
+    async def _sync_slash(self) -> None:
+        """Sincroniza slash por servidor (rápido) en el primer on_ready.
+        Si falla (p. ej. falta el scope applications.commands al invitar),
+        el bot sigue funcionando con comandos por prefijo."""
+        if self._slash_done:
+            return
+        self._slash_done = True
+        try:
+            if self._tree is None:
                 self._register_slash()
+            if self.guilds:
+                for guild in self.guilds:
+                    self._tree.copy_global_to(guild)
+                    await self._tree.sync(guild=guild)
+                log.info("Slash commands sincronizados en %d servidor(es).", len(self.guilds))
+            else:
                 await self._tree.sync()
-                log.info("Slash commands sincronizados (ping, ask).")
-            except Exception:
-                log.exception("Falló el registro de slash commands; "
-                              "el bot sigue con prefijo.")
+        except Exception:
+            log.exception("Falló el registro de slash commands; se sigue con prefijo.")
+
+    async def _run_slash(self, interaction, command: str, args: list[str],
+                         raw_args: str = "", *, mentions=None, defer: bool = False,
+                         ephemeral: bool = False) -> None:
+        """Ejecuta un handler del núcleo como slash: mismas verificaciones
+        de permiso/cooldown, respuestas capturadas a la interacción."""
+        app = self.app
+        if defer:
+            try:
+                await interaction.response.defer(thinking=True, ephemeral=ephemeral)
+            except discord.HTTPException:
+                pass
+        guild = interaction.guild
+        author = mappers.snapshot(
+            interaction.user,
+            guild_owner_id=guild.owner_id if guild else None)
+        synthetic = IncomingMessage(
+            message_id=int(interaction.id),
+            guild_id=int(guild.id) if guild else None,
+            channel_id=int(interaction.channel_id),
+            author=author,
+            content=raw_args or " ".join(args),
+            mentions=mentions or {},
+            created_at=float(interaction.created_at.timestamp()),
+        )
+        try:
+            replies = await self.engine.invoke_command(synthetic, command, args, raw_args)
+        except Exception:
+            log.exception("Error en slash /%s", command)
+            replies = ["⚠️ Ocurrió un error ejecutando ese comando."]
+        if not replies:
+            replies = ["✅ Hecho."]
+        flat = [chunk for r in replies for chunk in split_discord_message(r)]
+        try:
+            if interaction.response.is_done():
+                for chunk in flat:
+                    await interaction.followup.send(chunk, ephemeral=ephemeral)
+            else:
+                await interaction.response.send_message(flat[0], ephemeral=ephemeral)
+                for chunk in flat[1:]:
+                    await interaction.followup.send(chunk, ephemeral=ephemeral)
+        except discord.HTTPException:
+            log.exception("No pude responder el slash /%s", command)
 
     def _register_slash(self) -> None:
-        """Adaptador fino (etapa 2): reutiliza AIService, no handlers."""
+        """Slash commands completos como adaptador fino: cada comando
+        arma (args, menciones) y delega en el handler del núcleo."""
         tree = discord.app_commands.CommandTree(self)
         self._tree = tree
-        app, actions = self.app, self.actions
+        ac = discord.app_commands
+
+        def member_token(member):
+            return (f"<@{member.id}>",
+                    {int(member.id): mappers.snapshot(member, guild_owner_id=member.guild.owner_id)})
+
+        def role_token(role):
+            return f"<@&{role.id}>"
 
         @tree.command(name="ping", description="Responde pong")
         async def _ping(interaction: discord.Interaction) -> None:
-            secs = int(app.uptime_seconds())
-            await interaction.response.send_message(f"🏓 Pong ({secs}s activo).")
+            await self._run_slash(interaction, "ping", [])
 
-        @tree.command(name="ask", description="Pregunta a la IA (si está activada)")
-        @discord.app_commands.describe(texto="Tu pregunta")
-        async def _ask(interaction: discord.Interaction, texto: str) -> None:
-            await interaction.response.defer(thinking=True)
-            lang = app.config.language
-            if app.ai is None:
-                await interaction.followup.send(tpl("ai_disabled", lang))
-                return
-            user_id = int(interaction.user.id)
-            try:
-                reply = await app.ai.reply(
-                    guild_id=interaction.guild_id,
-                    channel_id=int(interaction.channel_id),
-                    user_id=user_id,
-                    classification=classify(texto, mentions_bot=True),
-                    guild_name=interaction.guild.name if interaction.guild else "")
-            except CooldownActive as exc:
-                await interaction.followup.send(
-                    tpl("cooldown", lang, s=exc.retry_after))
-                return
-            except QuotaExceeded:
-                await interaction.followup.send(tpl("ai_quota", lang))
-                return
-            except Exception:
-                log.exception("Error en /ask")
-                await interaction.followup.send(tpl("ai_unavailable", lang))
-                return
-            for chunk in split_discord_message(reply.text):
-                await interaction.followup.send(chunk)
+        @tree.command(name="help", description="Lista comandos (o detalle de uno)")
+        @ac.describe(comando="Comando a detallar (opcional)")
+        async def _help(interaction: discord.Interaction, comando: str = "") -> None:
+            await self._run_slash(interaction, "help", [comando] if comando else [])
 
+        @tree.command(name="status", description="Estado del bot, la IA y la base de datos")
+        async def _status(interaction: discord.Interaction) -> None:
+            await self._run_slash(interaction, "status", [])
+
+        @tree.command(name="serverinfo", description="Info básica del servidor")
+        @ac.guild_only()
+        async def _serverinfo(interaction: discord.Interaction) -> None:
+            await self._run_slash(interaction, "serverinfo", [])
+
+        @tree.command(name="userinfo", description="Info de un usuario")
+        @ac.guild_only()
+        @ac.describe(usuario="Usuario (por defecto vos)")
+        async def _userinfo(interaction: discord.Interaction,
+                            usuario: discord.Member = None) -> None:
+            if usuario is None:
+                await self._run_slash(interaction, "userinfo", [])
+            else:
+                token, mentions = member_token(usuario)
+                await self._run_slash(interaction, "userinfo", [token], mentions=mentions)
+
+        @tree.command(name="roll", description="Tira dados (ej: 2d6)")
+        @ac.describe(expresion="Ej: 2d6 (por defecto 1d20)")
+        async def _roll(interaction: discord.Interaction, expresion: str = "") -> None:
+            await self._run_slash(interaction, "roll", [expresion] if expresion else [])
+
+        async def _chat_impl(interaction: discord.Interaction, texto: str) -> None:
+            await self._run_slash(interaction, "chat", texto.split(),
+                                  raw_args=texto, defer=True)
+
+        tree.command(name="chat", description="Pregunta a la IA (si está activada)")(
+            ac.describe(texto="Tu pregunta")(_chat_impl))
+        tree.command(name="ask", description="Pregunta a la IA (alias de /chat)")(
+            ac.describe(texto="Tu pregunta")(_chat_impl))
+
+        @tree.command(name="summarize", description="Resume un texto")
+        @ac.describe(texto="Texto a resumir")
+        async def _summarize(interaction: discord.Interaction, texto: str = "") -> None:
+            await self._run_slash(interaction, "summarize", texto.split() if texto else [],
+                                  raw_args=texto, defer=True)
+
+        @tree.command(name="explain", description="Explica un texto de forma simple")
+        @ac.describe(texto="Texto a explicar")
+        async def _explain(interaction: discord.Interaction, texto: str = "") -> None:
+            await self._run_slash(interaction, "explain", texto.split() if texto else [],
+                                  raw_args=texto, defer=True)
+
+        # -- moderación (la verificación de permisos también va en el núcleo) --
+        @tree.command(name="warn", description="Advierte a un usuario")
+        @ac.guild_only()
+        @ac.default_permissions(moderate_members=True)
+        @ac.describe(usuario="A quién advertir", motivo="Motivo (opcional)")
+        async def _warn(interaction: discord.Interaction, usuario: discord.Member,
+                        motivo: str = "") -> None:
+            token, mentions = member_token(usuario)
+            await self._run_slash(interaction, "warn", [token] + motivo.split(),
+                                  mentions=mentions, ephemeral=True)
+
+        @tree.command(name="warnings", description="Lista advertencias de un usuario")
+        @ac.guild_only()
+        @ac.default_permissions(moderate_members=True)
+        async def _warnings(interaction: discord.Interaction, usuario: discord.Member) -> None:
+            token, mentions = member_token(usuario)
+            await self._run_slash(interaction, "warnings", [token],
+                                  mentions=mentions, ephemeral=True)
+
+        @tree.command(name="clearwarn", description="Borra advertencias de un usuario")
+        @ac.guild_only()
+        @ac.default_permissions(moderate_members=True)
+        async def _clearwarn(interaction: discord.Interaction, usuario: discord.Member) -> None:
+            token, mentions = member_token(usuario)
+            await self._run_slash(interaction, "clearwarn", [token],
+                                  mentions=mentions, ephemeral=True)
+
+        @tree.command(name="kick", description="Expulsa a un usuario")
+        @ac.guild_only()
+        @ac.default_permissions(kick_members=True)
+        @ac.describe(usuario="A quién expulsar", motivo="Motivo (opcional)")
+        async def _kick(interaction: discord.Interaction, usuario: discord.Member,
+                        motivo: str = "") -> None:
+            token, mentions = member_token(usuario)
+            await self._run_slash(interaction, "kick", [token] + motivo.split(),
+                                  mentions=mentions, ephemeral=True)
+
+        @tree.command(name="ban", description="Banea a un usuario")
+        @ac.guild_only()
+        @ac.default_permissions(ban_members=True)
+        @ac.describe(usuario="A quién banear", motivo="Motivo (opcional)")
+        async def _ban(interaction: discord.Interaction, usuario: discord.Member,
+                       motivo: str = "") -> None:
+            token, mentions = member_token(usuario)
+            await self._run_slash(interaction, "ban", [token] + motivo.split(),
+                                  mentions=mentions, ephemeral=True)
+
+        @tree.command(name="unban", description="Desbanea a un usuario por ID")
+        @ac.guild_only()
+        @ac.default_permissions(ban_members=True)
+        @ac.describe(usuario="Usuario baneado a liberar")
+        async def _unban(interaction: discord.Interaction, usuario: discord.User) -> None:
+            await self._run_slash(interaction, "unban", [f"<@{usuario.id}>"],
+                                  ephemeral=True)
+
+        @tree.command(name="timeout", description="Silencia temporalmente a un usuario")
+        @ac.guild_only()
+        @ac.default_permissions(moderate_members=True)
+        @ac.describe(usuario="A quién silenciar", duracion="Ej: 10m, 1h30m",
+                     motivo="Motivo (opcional)")
+        async def _timeout(interaction: discord.Interaction, usuario: discord.Member,
+                           duracion: str = "10m", motivo: str = "") -> None:
+            token, mentions = member_token(usuario)
+            await self._run_slash(interaction, "timeout",
+                                  [token, duracion] + motivo.split(),
+                                  mentions=mentions, ephemeral=True)
+
+        @tree.command(name="clear", description="Borra mensajes recientes del canal")
+        @ac.guild_only()
+        @ac.default_permissions(manage_messages=True)
+        @ac.describe(cantidad="Cuántos borrar (1-100)")
+        async def _clear(interaction: discord.Interaction, cantidad: int = 10) -> None:
+            await self._run_slash(interaction, "clear", [str(cantidad)], ephemeral=True)
+
+        # -- roles ----------------------------------------------------------------
+        @tree.command(name="roles", description="Lista roles auto-asignables")
+        @ac.guild_only()
+        async def _roles(interaction: discord.Interaction) -> None:
+            await self._run_slash(interaction, "roles", [])
+
+        @tree.command(name="iam", description="Recibe un rol auto-asignable")
+        @ac.guild_only()
+        async def _iam(interaction: discord.Interaction, rol: discord.Role) -> None:
+            await self._run_slash(interaction, "iam", [role_token(rol)])
+
+        @tree.command(name="uniam", description="Quita un rol auto-asignable")
+        @ac.guild_only()
+        async def _uniam(interaction: discord.Interaction, rol: discord.Role) -> None:
+            await self._run_slash(interaction, "uniam", [role_token(rol)])
+
+        @tree.command(name="rrole_add", description="Asocia un rol a una reacción (staff)")
+        @ac.guild_only()
+        @ac.default_permissions(manage_roles=True)
+        @ac.describe(mensaje_id="ID del mensaje (en este canal)", emoji="Emoji de reacción",
+                     rol="Rol a dar al reaccionar")
+        async def _rrole_add(interaction: discord.Interaction, mensaje_id: str,
+                             emoji: str, rol: discord.Role) -> None:
+            await self._run_slash(interaction, "rrole",
+                                  ["add", mensaje_id, emoji, role_token(rol)],
+                                  ephemeral=True)
+
+        @tree.command(name="rrole_remove", description="Quita un rol por reacción (staff)")
+        @ac.guild_only()
+        @ac.default_permissions(manage_roles=True)
+        @ac.describe(mensaje_id="ID del mensaje (en este canal)", emoji="Emoji de reacción")
+        async def _rrole_remove(interaction: discord.Interaction, mensaje_id: str,
+                                emoji: str) -> None:
+            await self._run_slash(interaction, "rrole",
+                                  ["remove", mensaje_id, emoji], ephemeral=True)
+
+        @tree.command(name="rroles", description="Lista roles por reacción")
+        @ac.guild_only()
+        @ac.describe(mensaje_id="Filtrar por mensaje (opcional)")
+        async def _rroles(interaction: discord.Interaction, mensaje_id: str = "") -> None:
+            await self._run_slash(interaction, "rroles",
+                                  [mensaje_id] if mensaje_id else [])
+
+        # -- encuestas y recordatorios ---------------------------------------------
+        @tree.command(name="poll", description="Crea una encuesta")
+        @ac.describe(pregunta="La pregunta", opciones="Opciones separadas por |")
+        async def _poll(interaction: discord.Interaction, pregunta: str,
+                        opciones: str) -> None:
+            raw = f"{pregunta} | {opciones}"
+            await self._run_slash(interaction, "poll", raw.split(), raw_args=raw)
+
+        @tree.command(name="vote", description="Vota en la encuesta del canal")
+        @ac.describe(numero="Número de opción")
+        async def _vote(interaction: discord.Interaction, numero: int) -> None:
+            await self._run_slash(interaction, "vote", [str(numero)])
+
+        @tree.command(name="pollclose", description="Cierra la encuesta del canal")
+        async def _pollclose(interaction: discord.Interaction) -> None:
+            await self._run_slash(interaction, "pollclose", [])
+
+        @tree.command(name="remind", description="Crea un recordatorio")
+        @ac.describe(duracion="Ej: 10m, 1h30m (un número pelado = minutos)",
+                     mensaje="Qué recordarte")
+        async def _remind(interaction: discord.Interaction, duracion: str,
+                          mensaje: str) -> None:
+            raw = f"{duracion} {mensaje}"
+            await self._run_slash(interaction, "remind", raw.split(), raw_args=raw)
+
+        @tree.command(name="reminders", description="Tus recordatorios pendientes")
+        async def _reminders(interaction: discord.Interaction) -> None:
+            await self._run_slash(interaction, "reminders", [])
+
+        # -- tickets ------------------------------------------------------------------
+        @tree.command(name="ticket", description="Abre tu ticket de soporte")
+        @ac.guild_only()
+        @ac.describe(tema="Tema del ticket (opcional)")
+        async def _ticket(interaction: discord.Interaction, tema: str = "") -> None:
+            await self._run_slash(interaction, "ticket", tema.split() if tema else [],
+                                  raw_args=tema)
+
+        @tree.command(name="ticket_close", description="Cierra el ticket de este canal")
+        @ac.guild_only()
+        @ac.describe(motivo="Motivo del cierre (opcional)")
+        async def _ticket_close(interaction: discord.Interaction, motivo: str = "") -> None:
+            await self._run_slash(interaction, "ticket",
+                                  ["close"] + motivo.split(), ephemeral=True)
+
+        @tree.command(name="tickets", description="Lista tickets abiertos (staff)")
+        @ac.guild_only()
+        @ac.default_permissions(moderate_members=True)
+        async def _tickets(interaction: discord.Interaction) -> None:
+            await self._run_slash(interaction, "tickets", [], ephemeral=True)
+
+        # -- configuración del servidor --------------------------------------------------
+        @tree.command(name="config", description="Muestra la configuración del servidor")
+        @ac.guild_only()
+        @ac.default_permissions(manage_guild=True)
+        async def _config(interaction: discord.Interaction) -> None:
+            await self._run_slash(interaction, "config", [], ephemeral=True)
+
+        @tree.command(name="set", description="Configura una opción del servidor")
+        @ac.guild_only()
+        @ac.default_permissions(manage_guild=True)
+        @ac.describe(clave="Clave (ver /config)", valor="Nuevo valor")
+        async def _set(interaction: discord.Interaction, clave: str, valor: str) -> None:
+            await self._run_slash(interaction, "set", [clave] + valor.split(),
+                                  raw_args=f"{clave} {valor}", ephemeral=True)
+
+        @tree.command(name="unset", description="Borra una opción del servidor")
+        @ac.guild_only()
+        @ac.default_permissions(manage_guild=True)
+        @ac.describe(clave="Clave a borrar")
+        async def _unset(interaction: discord.Interaction, clave: str) -> None:
+            await self._run_slash(interaction, "unset", [clave], ephemeral=True)
     async def on_ready(self) -> None:
         assert self.user is not None
         log.info("Conectado como %s (id=%s) en %d servidor(es)",
@@ -256,6 +584,8 @@ class BotClient(discord.Client):
             if guild.owner_id == self.user.id:
                 log.warning("¡El bot es DUEÑO del servidor %s! Quitale ese rol: "
                             "nunca debe ser owner.", guild.name)
+        if self.app.config.discord.slash_commands:
+            await self._sync_slash()
 
     async def close(self) -> None:
         if self._scheduler_task:
@@ -316,6 +646,34 @@ class BotClient(discord.Client):
                 await self._build(before), await self._build(after))
         except Exception:
             log.exception("Error en on_message_edit")
+
+
+    async def _reaction(self, payload, added: bool) -> None:
+        guild = self.get_guild(payload.guild_id)
+        if guild is None:
+            return
+        member = payload.member or guild.get_member(payload.user_id)
+        snap = mappers.snapshot(member, guild_owner_id=guild.owner_id) if member else None
+        kwargs = dict(guild_id=int(payload.guild_id), user_id=int(payload.user_id),
+                      channel_id=int(payload.channel_id),
+                      message_id=int(payload.message_id),
+                      emoji=str(payload.emoji), member=snap)
+        if added:
+            await self.engine.handle_reaction_add(**kwargs)
+        else:
+            await self.engine.handle_reaction_remove(**kwargs)
+
+    async def on_raw_reaction_add(self, payload) -> None:
+        try:
+            await self._reaction(payload, True)
+        except Exception:
+            log.exception("Error en on_raw_reaction_add")
+
+    async def on_raw_reaction_remove(self, payload) -> None:
+        try:
+            await self._reaction(payload, False)
+        except Exception:
+            log.exception("Error en on_raw_reaction_remove")
 
 
 def create_client(app) -> BotClient:
