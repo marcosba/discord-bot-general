@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "discord-bot-general"
+version = "0.1.0"
+description = "Bot modular de Discord: núcleo determinista + IA intercambiable opcional"
+readme = "README.md"
+requires-python = ">=3.11"
+# Única dependencia externa, y solo para el adaptador de Discord.
+# El núcleo (core, ai, storage, modules) funciona/testea sin ella.
+dependencies = [
+    "discord.py>=2.3,<3.0",
+]
+
+[project.scripts]
+discord-bot = "bot.app:main"
+
+[project.optional-dependencies]
+dev = []  # tests con unittest de la stdlib: nada que instalar
+
+[tool.setuptools.packages.find]
+include = ["bot*"]
+
+[tool.setuptools]
+include-package-data = false

@@ -1,0 +1,70 @@
+# Copiá a config.toml y ajustá. Los SECRETOS nunca van acá:
+# el token de Discord y las claves de proveedores van por entorno
+# (DISCORD_TOKEN, y la variable nombrada en api_key_env de cada proveedor).
+
+# ── Bot ────────────────────────────────────────────────────────────────────
+language = "es"                 # es | en (plantillas y fallbacks)
+log_level = "INFO"
+database_path = "data/bot.db"
+owner_ids = []                  # IDs de Discord con permiso total (ej: [123456789])
+
+[discord]
+prefix = "!"                    # prefijo global (cada servidor puede cambiarlo con !set prefix)
+ignore_other_bots = true
+slash_commands = false          # etapa 2: /ping y /ask básicos; requiere scope commands al invitar
+
+# Módulos activos. Apagar la IA NO apaga el bot: todo esto es determinista.
+modules = ["core_admin", "moderation", "roles", "utility", "welcome", "audit", "ai_chat"]
+
+# ── IA (opcional) ──────────────────────────────────────────────────────────
+# Sin IA (enabled=false) el bot funciona completo con comandos.
+# Los proveedores se intentan EN ORDEN; si uno falla, sigue el siguiente,
+# y si todos fallan responde un fallback determinista (nunca un crash).
+[ai]
+enabled = false
+overall_timeout_seconds = 60    # plazo total de la cadena (incluye reintentos)
+max_retries_per_provider = 1    # solo ante 429/5xx/red/timeout
+daily_token_budget_per_user = 200000
+daily_token_budget_per_guild = 2000000
+user_cooldown_seconds = 3
+history_messages_per_channel = 10
+
+# ── Ejemplos de proveedores (descomentá y ajustá) ──────────────────────────
+# Ollama local (http://localhost:11434). level/contexto: si no se declaran,
+# se usa un default conservador y se intenta descubrir con /api/show.
+# [[ai.providers]]
+# name = "ollama-local"
+# type = "ollama"
+# base_url = "http://127.0.0.1:11434"
+# model = "llama3.2:3b"
+# timeout_seconds = 60          # los modelos locales chicos pueden ser lentos
+# tier = "small"                # tiny|small|medium|large
+# context_tokens = 8192
+# max_output_tokens = 384
+
+# LM Studio (servidor local OpenAI-compatible, puerto 1234)
+# [[ai.providers]]
+# name = "lmstudio"
+# type = "openai-compat"
+# base_url = "http://127.0.0.1:1234/v1"
+# model = "local-model"         # el ID que LM Studio expone; cualquier string vale en muchos casos
+# timeout_seconds = 60
+# tier = "small"
+
+# API remota OpenAI-compatible (OpenAI, Groq, OpenRouter, vLLM público…)
+# [[ai.providers]]
+# name = "remoto"
+# type = "openai-compat"
+# base_url = "https://api.openai.com/v1"
+# model = "gpt-4o-mini"
+# api_key_env = "OPENAI_API_KEY"   # <- la clave real va en el ENTORNO, no acá
+# timeout_seconds = 20
+# tier = "medium"
+# supports_json_mode = true
+
+# Proveedor de prueba (respuestas deterministas, sin red): útil para --doctor
+# [[ai.providers]]
+# name = "mock"
+# type = "mock"
+# model = "mock-1"
+# tier = "small"
