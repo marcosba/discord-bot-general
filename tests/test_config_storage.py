@@ -41,6 +41,32 @@ class TestConfig(unittest.TestCase):
         finally:
             os.environ.pop("DISCORD_TOKEN", None)
 
+    def test_env_overrides_bot_prefix(self):
+        # Overrides tipo Render (BOT_*): entorno > TOML > default
+        keys = ["BOT_PREFIX", "BOT_AI_ENABLED", "BOT_DATABASE_PATH",
+                "BOT_SLASH_COMMANDS", "BOT_LANGUAGE", "BOT_LOG_LEVEL"]
+        saved = {k: os.environ.get(k) for k in keys}
+        os.environ.update({
+            "BOT_PREFIX": "?", "BOT_AI_ENABLED": "true",
+            "BOT_DATABASE_PATH": "/app/data/bot.db",
+            "BOT_SLASH_COMMANDS": "true", "BOT_LANGUAGE": "en",
+            "BOT_LOG_LEVEL": "debug",
+        })
+        try:
+            cfg = load_config(None)
+            self.assertEqual(cfg.discord.prefix, "?")
+            self.assertTrue(cfg.ai.enabled)
+            self.assertEqual(cfg.database_path, "/app/data/bot.db")
+            self.assertTrue(cfg.discord.slash_commands)
+            self.assertEqual(cfg.language, "en")
+            self.assertEqual(cfg.log_level, "DEBUG")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     def test_invalid_prefix_rejected(self):
         path = self._write('[discord]\nprefix = "a b"\n')
         with self.assertRaises(ConfigError):

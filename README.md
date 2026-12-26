@@ -30,6 +30,10 @@ python -m bot --doctor           # valida config/BD/módulos sin conectar
 python -m bot                    # arranca (lee ./.env si existe)
 ```
 
+**En Render:** ver [docs/RENDER.md](docs/RENDER.md) (Blueprint con
+`render.yaml`: Background Worker 24/7 + disco persistente + env vars;
+la IA ahí solo puede ser un proveedor remoto, no tu Ollama local).
+
 Sin Docker también vale; con Docker:
 
 ```bash
@@ -46,7 +50,7 @@ docker run --env-file .env -v botdata:/app/data \
    - **SERVER MEMBERS INTENT** (saber quién entra/sale y sus roles)
    - **MESSAGE CONTENT INTENT** (imprescindible para leer comandos por prefijo)
 3. Invitación: OAuth2 → URL Generator, scopes `bot`
-   (y `applications.commands` solo si activás `slash_commands`),
+   (y `applications.commands` (los slash commands vienen activados por defecto en el ejemplo),
    permisos de bot sugeridos: *View Channel, Send Messages, Read Message
    History, Manage Messages, Kick Members, Ban Members, Moderate Members,
    Manage Roles, Manage Guild, Embed Links*. **No le des Administrator**:
@@ -65,6 +69,12 @@ python -m unittest discover -s tests -v   # 60+ tests, sin red ni token
 Prefijo por defecto `!` (cambiable global en `config.toml` o por servidor
 con `!set prefix ?`). También podés mencionar al bot: `@Bot ping`.
 
+**Slash commands:** con `slash_commands = true` (default en el ejemplo) los
+comandos principales existen también como `/ping`, `/help`, `/warn`, `/iam`,
+`/ticket`, `/rrole_add`, etc. (35 en total), ejecutados por los *mismos*
+handlers y verificaciones que el prefijo. Se sincronizan por servidor al
+arrancar; requieren el scope `applications.commands` en la invitación.
+
 | Comando | Qué hace | Permiso |
 |---|---|---|
 | `!ping` | Estado rápido / tiempo activo | — |
@@ -75,6 +85,8 @@ con `!set prefix ?`). También podés mencionar al bot: `@Bot ping`.
 | `!kick`, `!ban`, `!unban`, `!timeout @u 10m` | Moderación clásica | según acción |
 | `!clear <n>` | Borra mensajes recientes | Manage Messages |
 | `!roles`, `!iam <rol>`, `!uniam <rol>` | Roles auto-asignables (lista blanca) | — |
+| `!rrole add <msg_id> <emoji> <rol>`, `!rroles` | Roles por reacción (persistidos) | Manage Roles (set) |
+| `!ticket [tema]`, `!ticket close`, `!tickets` | Tickets con canal privado persistido | staff lista/cierra ajenos |
 | `!userinfo`, `!serverinfo`, `!roll 2d6` | Información y dados | — |
 | `!poll pregunta \| a \| b`, `!vote n`, `!pollclose` | Encuestas por voto | cierre: autor/moderación |
 | `!remind 10m texto`, `!reminders` | Recordatorios que sobreviven reinicios | — |
@@ -167,7 +179,7 @@ bot/
     service.py         cuotas, historial podado, fallbacks locales
   storage/             SQLite (settings, warnings, reminders, uso, auditoría)
   modules/             core_admin, moderation, roles, utility,
-                       welcome, audit, ai_chat (activables por config)
+                       welcome, audit, ai_chat, tickets (activables)
   discord_adapter/     único paquete que importa discord.py
 tests/                 unittest offline (fakes en memoria)
 ```
@@ -178,7 +190,7 @@ Sin tocar el núcleo. Detalle en ARCHITECTURE.md §9.
 
 ## Operación
 
-- **Datos:** un SQLite en `data/bot.db` (WAL). Backup = copiar el archivo
+- **Datos:** un SQLite en `data/bot.db` (WAL, esquema v2 con migración automática desde v1). Backup = copiar el archivo
   (con el bot detenido o usando `sqlite3 .backup`).
 - **Logs:** stderr con niveles (`log_level` en config). Las acciones de
   moderación y los cambios de config quedan además en `audit_log`.
@@ -198,9 +210,9 @@ saneamiento obligatorio. Detalle en ARCHITECTURE.md §5.
 
 ## Estado y roadmap
 
-v1 es el alcance de este repositorio: núcleo determinista completo +
-IA opcional con fallback en cadena. Etapa 2 (ya esbozada en el código):
-slash commands completos sobre el mismo router, roles por reacción,
-tickets. Etapa 3: *streaming* opcional por proveedor y panel web mínimo.
-Postgres/sharding quedan fuera a propósito hasta que la escala lo pida.
-Ver ARCHITECTURE.md §10.
+v1: núcleo determinista completo + IA opcional con fallback en cadena.
+**Etapa 2 (completada):** slash commands completos (35) sobre el mismo
+router, roles por reacción persistidos, tickets con canales persistidos y
+encuestas persistentes. Etapa 3: *streaming* opcional por proveedor y
+panel web mínimo de estado/auditoría. Postgres/sharding quedan fuera a
+propósito hasta que la escala lo pida. Ver ARCHITECTURE.md §10.

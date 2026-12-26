@@ -70,6 +70,49 @@ class Engine:
                 if handled:
                     return
 
+    async def invoke_command(self, msg: IncomingMessage, command_name: str,
+                             args: list[str], raw_args: str = "") -> list[str]:
+        """Invocación programática (slash): mismos handlers/permisos/
+        cooldowns que el prefijo, pero las respuestas se capturan y se
+        devuelven para que el adaptador las muestre en la interacción.
+        Las acciones reales (kick, roles…) sí se ejecutan vía `actions`.
+        """
+        replies: list[str] = []
+
+        async def capture(text: str) -> None:
+            replies.append(text)
+
+        ctx = CommandContext(self.app, msg,
+                             command_name=command_name.lower(),
+                             args=list(args), raw_args=raw_args,
+                             reply_fn=capture)
+        await self.app.router.dispatch(ctx)
+        return replies
+
+    async def handle_reaction_add(self, *, guild_id: int, user_id: int,
+                                  channel_id: int, message_id: int, emoji: str,
+                                  member: MemberSnapshot | None) -> None:
+        actions = self.app.actions
+        if actions is not None and getattr(actions, "bot_user_id", 0) \
+                and user_id == actions.bot_user_id:
+            return
+        await self._dispatch_event("reaction_add", {
+            "guild_id": guild_id, "user_id": user_id, "channel_id": channel_id,
+            "message_id": message_id, "emoji": emoji, "member": member,
+            "app": self.app, "actions": actions})
+
+    async def handle_reaction_remove(self, *, guild_id: int, user_id: int,
+                                     channel_id: int, message_id: int, emoji: str,
+                                     member: MemberSnapshot | None) -> None:
+        actions = self.app.actions
+        if actions is not None and getattr(actions, "bot_user_id", 0) \
+                and user_id == actions.bot_user_id:
+            return
+        await self._dispatch_event("reaction_remove", {
+            "guild_id": guild_id, "user_id": user_id, "channel_id": channel_id,
+            "message_id": message_id, "emoji": emoji, "member": member,
+            "app": self.app, "actions": actions})
+
     # -- eventos de servidor ----------------------------------------------------
     async def _dispatch_event(self, event: str, payload: dict) -> None:
         for hook in list(self.app.hooks.get(event, [])):

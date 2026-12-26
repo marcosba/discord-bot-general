@@ -63,9 +63,11 @@ def build_chain(config: AppConfig) -> ProviderChain:
 
 def build_context(config: AppConfig) -> BotContext:
     db = Database(config.database_path)
-    settings, warnings, reminders, usage, audit_repo = build_repositories(db)
+    (settings, warnings, reminders, usage, audit_repo,
+     reaction_roles, tickets, polls) = build_repositories(db)
     app = BotContext(config=config, db=db, settings=settings, warnings=warnings,
-                     reminders=reminders, usage=usage, audit_repo=audit_repo)
+                     reminders=reminders, usage=usage, audit_repo=audit_repo,
+                     reaction_roles=reaction_roles, tickets=tickets, polls=polls)
     chain = build_chain(config)
     app.ai = AIService(config.ai, chain, usage=usage, language=config.language)
     load_modules(app)
@@ -141,6 +143,24 @@ async def run_doctor(app: BotContext) -> int:
 
 async def run_bot(app: BotContext) -> None:
     from .discord_adapter.client import create_client  # import perezoso: el núcleo no necesita discord.py
+
+    # PaaS con puerto (Render Web Service inyecta PORT): salud mínima.
+    # En un Background Worker no hay PORT y no se levanta nada.
+    port = os.environ.get("PORT", "").strip()
+    if port.isdigit():
+        try:
+            from .health import start_health_server
+
+            def _status() -> dict:
+                return {
+                    "uptime_s": int(app.uptime_seconds()),
+                    "ai_enabled": bool(app.config.ai.enabled),
+                    "db_ok": bool(app.db.health().get("ok")),
+                }
+
+            start_health_server(int(port), _status)
+        except Exception:
+            log.exception("No pude levantar el servidor de salud en PORT=%s", port)
 
     await discover_ollama_contexts(app)
     client = create_client(app)

@@ -16,8 +16,8 @@ from .core.router import Router
 from .core.settings_schema import GUILD_SETTING_SCHEMA
 from .core.templates import t as template
 from .storage.database import Database
-from .storage.repositories import (AiUsage, AuditLog, GuildSettings,
-                                   Reminders, Warnings)
+from .storage.repositories import (AiUsage, AuditLog, GuildSettings, Polls,
+                                   ReactionRoles, Reminders, Tickets, Warnings)
 
 log = logging.getLogger("bot.context")
 
@@ -31,6 +31,10 @@ class BotContext:
     reminders: Reminders
     usage: AiUsage
     audit_repo: AuditLog
+    # Etapa 2 (defaults seguros para contextos armados a mano en tests)
+    reaction_roles: ReactionRoles | None = None
+    tickets: Tickets | None = None
+    polls: Polls | None = None
     router: Router = field(default_factory=Router)
     cooldowns: Cooldowns = field(default_factory=Cooldowns)
     hooks: dict[str, list[Callable]] = field(default_factory=dict)
@@ -83,4 +87,5 @@ class BotContext:
 
 
 def build_repositories(db: Database):
-    return (GuildSettings(db), Warnings(db), Reminders(db), AiUsage(db), AuditLog(db))
+    return (GuildSettings(db), Warnings(db), Reminders(db), AiUsage(db),
+            AuditLog(db), ReactionRoles(db), Tickets(db), Polls(db))

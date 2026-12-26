@@ -11,10 +11,10 @@ owner_ids = []                  # IDs de Discord con permiso total (ej: [1234567
 [discord]
 prefix = "!"                    # prefijo global (cada servidor puede cambiarlo con !set prefix)
 ignore_other_bots = true
-slash_commands = false          # etapa 2: /ping y /ask básicos; requiere scope commands al invitar
+slash_commands = true           # comandos / sobre el mismo router; requiere scope applications.commands al invitar
 
 # Módulos activos. Apagar la IA NO apaga el bot: todo esto es determinista.
-modules = ["core_admin", "moderation", "roles", "utility", "welcome", "audit", "ai_chat"]
+modules = ["core_admin", "moderation", "roles", "utility", "welcome", "audit", "ai_chat", "tickets"]
 
 # ── IA (opcional) ──────────────────────────────────────────────────────────
 # Sin IA (enabled=false) el bot funciona completo con comandos.

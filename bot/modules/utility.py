@@ -1,5 +1,5 @@
-"""Utilidades: info, dados, encuestas por comando y recordatorios
-persistentes con scheduler determinista."""
+"""Utilidades: info, dados, encuestas persistentes y recordatorios
+con scheduler determinista."""
 from __future__ import annotations
 
 import logging
@@ -15,10 +15,8 @@ log = logging.getLogger("bot.modules.utility")
 
 class UtilityModule(Module):
     name = "utility"
-
-    def __init__(self):
-        # Encuestas en memoria (v1): se pierden al reiniciar. Ver roadmap.
-        self._polls: dict[int, dict] = {}
+    # Sin estado en memoria: las encuestas viven en SQLite (sobreviven
+    # reinicios y las puede continuar otra instancia del proceso).
 
     def register(self, app) -> None:
         self.command(app, "userinfo", self._userinfo,
@@ -80,16 +78,24 @@ class UtilityModule(Module):
         await ctx.reply(f"🎲 `{n}d{sides}` → {rolls} = **{sum(rolls)}**")
 
     # -- encuestas ------------------------------------------------------------
+    def _active_poll(self, ctx):
+        polls = getattr(ctx.app, "polls", None)
+        if polls is None:
+            return None
+        return polls.active_for_channel(ctx.guild_id or 0, ctx.channel_id)
+
     async def _poll(self, ctx) -> None:
         parts = [p.strip() for p in ctx.raw_args.split("|")]
         if len(parts) < 3 or not parts[0]:
             await ctx.reply("Uso: `!poll pregunta | opción 1 | opción 2`")
             return
+        if self._active_poll(ctx) is not None:
+            await ctx.reply("ℹ️ Ya hay una encuesta activa en este canal. "
+                            "Cerrala con `!pollclose` antes de crear otra.")
+            return
         question, options = parts[0][:200], [p[:80] for p in parts[1:7] if p]
-        self._polls[ctx.channel_id] = {
-            "question": question, "options": options,
-            "author": ctx.author.user_id, "votes": {},
-        }
+        ctx.app.polls.create(ctx.guild_id or 0, ctx.channel_id, question,
+                             options, ctx.author.user_id)
         lines = [f"📊 **{ctx.escape(question)}**"]
         for i, opt in enumerate(options, start=1):
             lines.append(f"{i}. {ctx.escape(opt)}")
@@ -97,7 +103,7 @@ class UtilityModule(Module):
         await ctx.reply("\n".join(lines)[:1900])
 
     async def _vote(self, ctx) -> None:
-        poll = self._polls.get(ctx.channel_id)
+        poll = self._active_poll(ctx)
         if poll is None:
             await ctx.reply("ℹ️ No hay encuesta activa en este canal.")
             return
@@ -105,29 +111,28 @@ class UtilityModule(Module):
             await ctx.reply("Uso: `!vote <número>`")
             return
         choice = int(ctx.args[0])
-        if not 1 <= choice <= len(poll["options"]):
-            await ctx.reply(f"❓ Elegí entre 1 y {len(poll['options'])}.")
+        if not 1 <= choice <= len(poll.options):
+            await ctx.reply(f"❓ Elegí entre 1 y {len(poll.options)}.")
             return
-        poll["votes"][ctx.author.user_id] = choice
+        ctx.app.polls.record_vote(poll.id, ctx.author.user_id, choice)
         await ctx.reply(f"✅ Voto registrado: opción {choice}.")
 
     async def _pollclose(self, ctx) -> None:
-        poll = self._polls.pop(ctx.channel_id, None)
+        poll = self._active_poll(ctx)
         if poll is None:
             await ctx.reply("ℹ️ No hay encuesta activa en este canal.")
             return
-        if ctx.author.user_id != poll["author"] \
+        if ctx.author.user_id != poll.author_id \
                 and MODERATE_MEMBERS not in ctx.author.permissions \
                 and "administrator" not in ctx.author.permissions \
                 and ctx.author.user_id not in ctx.app.config.owner_ids:
-            self._polls[ctx.channel_id] = poll
             await ctx.reply("🚫 Solo quien creó la encuesta (o moderación) puede cerrarla.")
             return
-        counts = [0] * len(poll["options"])
-        for c in poll["votes"].values():
-            counts[c - 1] += 1
-        lines = [f"📊 **{ctx.escape(poll['question'])}** (cerrada)"]
-        for i, (opt, n) in enumerate(zip(poll["options"], counts), start=1):
+        counts = ctx.app.polls.results(poll)
+        ctx.app.polls.close(poll.id)
+        ctx.audit("poll_close", details=poll.question[:100])
+        lines = [f"📊 **{ctx.escape(poll.question)}** (cerrada)"]
+        for i, (opt, n) in enumerate(zip(poll.options, counts), start=1):
             lines.append(f"{i}. {ctx.escape(opt)} — **{n}** voto(s)")
         lines.append(f"Total: {sum(counts)} voto(s)")
         await ctx.reply("\n".join(lines)[:1900])

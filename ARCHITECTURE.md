@@ -42,7 +42,7 @@ y cómo extender el sistema.
 ├────────────────────────────────────────────────────────────────┤
 │ modules/           funcionalidades activables por configuración │
 │  core_admin · moderation · roles · utility · welcome ·         │
-│  audit · ai_chat                                               │
+│  audit · ai_chat · tickets                                     │
 ├────────────────────────────────────────────────────────────────┤
 │ core/              lógica determinista, testeable sin Discord   │
 │  engine.py       flujo por mensaje (automod → comandos → IA)   │
@@ -99,10 +99,11 @@ registro (`bot/modules/__init__.py`), ver §9.
 |---|---|---|
 | `core_admin` | `ping`, `help`, `status`, `set`/`unset` de configuración por servidor (claves con esquema validado) | ✅ |
 | `moderation` | `warn`/`warnings`/`clearwarn`, `kick`, `ban`, `unban`, `timeout`, `clear`; automoderación determinista configurable | ✅ |
-| `roles` | `iam`/`uniam`: roles auto-asignables según lista del servidor | ✅ |
+| `roles` | `iam`/`uniam`: roles auto-asignables según lista del servidor. `rrole`/`rroles`: roles por reacción persistidos | ✅ |
 | `utility` | `userinfo`, `serverinfo`, `avatar`, `roll`, `poll`/`pollclose`, `remind` (persistentes) | ✅ |
 | `welcome` | Mensaje de bienvenida/despedida configurable por servidor | ✅ |
 | `audit` | Copia borrados/ediciones/entradas/salidas al canal de registro | ✅ |
+| `tickets` | `ticket`/`tickets`: canal privado por usuario (uno abierto a la vez), cierre con registro | ✅ |
 | `ai_chat` | `chat`/`ask`, respuesta al mencionar al bot, `summarize`, `explain` sobre el mensaje respondido | degrada a texto |
 
 ## 4. Subsistema de IA
@@ -196,7 +197,7 @@ además respeta el límite de 2000 caracteres de Discord con
 ## 6. Persistencia (SQLite, `storage/`)
 
 Un archivo, WAL, migraciones por `PRAGMA user_version`. Tablas:
-`guild_settings`, `warnings`, `reminders`, `ai_usage`, `audit_log`.
+`guild_settings`, `warnings`, `reminders`, `ai_usage`, `audit_log`, `reaction_roles`, `tickets`, `polls` + `poll_votes` (esquema v2; migraciones incrementales).
 Sin ORM: consultas parametrizadas en repositorios pequeños y tipados.
 SQLite basta para un bot de servidor único/comunidad; mover a Postgres
 sería cambiar solo `database.py` (los repositorios no exponen SQL fuera).
@@ -217,13 +218,13 @@ sería cambiar solo `database.py` (los repositorios no exponen SQL fuera).
 
 - Un solo proceso/servidor (SQLite). Guilds múltiples funcionan;
   *sharding* queda fuera (sobredimensionar sería complejidad prematura).
-- Polls en memoria (se pierden al reiniciar); el resto de estado sí persiste.
+- Sin panel web (Etapa 3): estado y auditoría se consultan por `!status` y la BD.
 - Sin *streaming* de respuestas (simplifica y baja overhead; es un
   flag de roadmap por proveedor).
 - Detección de idioma e intención por heurísticas (reglas), suficiente
   para enrutar/priorizar; no pretende ser NLP.
-- Comandos por prefijo. Los *slash commands* se apoyan en el mismo
-  router (roadmap §10) sin rehacer el núcleo.
+- Slash commands sincronizados por servidor al arrancar: si el bot entra
+  a un servidor nuevo, aparecen tras el siguiente arranque/sync.
 
 ## 8. Configuración
 
@@ -245,8 +246,10 @@ sería cambiar solo `database.py` (los repositorios no exponen SQL fuera).
 
 ## 10. Roadmap por etapas
 
-- **Etapa 2:** slash commands como adaptador fino sobre el mismo router;
-  roles por reacción; tickets simples con canales persistidos.
+- **Etapa 2 (completada):** slash commands (35) como adaptador fino sobre
+  el mismo router (`Engine.invoke_command` captura respuestas y el adaptador
+  las mapea a interacciones); roles por reacción persistidos; tickets con
+  canales/estado en SQLite; encuestas migradas de memoria a SQLite.
 - **Etapa 3:** *streaming* opcional por proveedor; resúmenes locales
   mejores (extractivo ponderado); panel web mínimo de estado/auditoría.
 - **Etapa 4 (solo si hace falta):** Postgres + Redis/processos

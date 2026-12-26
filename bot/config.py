@@ -25,7 +25,7 @@ def redact(value: str | None) -> str:
 class DiscordConfig:
     token: str = ""
     prefix: str = "!"
-    slash_commands: bool = False  # roadmap etapa 2; ver ARCHITECTURE.md
+    slash_commands: bool = False  # activar en config.toml; requiere scope applications.commands
     ignore_other_bots: bool = True
 
     def __repr__(self) -> str:  # nunca filtrar el token
@@ -75,7 +75,7 @@ class AppConfig:
     language: str = "es"  # es | en
     modules: tuple[str, ...] = (
         "core_admin", "moderation", "roles", "utility",
-        "welcome", "audit", "ai_chat",
+        "welcome", "audit", "ai_chat", "tickets",
     )
     log_level: str = "INFO"
     source_path: str = ""  # ruta del TOML cargado (para doctor)
@@ -132,6 +132,13 @@ def validate(cfg: AppConfig) -> None:
             raise ConfigError(f"Proveedor {prov.name!r}: tier inválido {prov.tier!r}")
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on", "si", "sí"}
+
+
 def load_config(path: str | Path | None = None) -> AppConfig:
     """Lee TOML si existe; si no, defaults + entorno. DISCORD_TOKEN manda."""
     raw: dict = {}
@@ -148,15 +155,17 @@ def load_config(path: str | Path | None = None) -> AppConfig:
 
     d = raw.get("discord", {})
     a = raw.get("ai", {})
+    # Overrides por entorno (Render/PaaS sin config.toml): BOT_* manda sobre el TOML.
     cfg = AppConfig(
         discord=DiscordConfig(
             token=os.environ.get("DISCORD_TOKEN", str(d.get("token", ""))),
-            prefix=str(d.get("prefix", "!")),
-            slash_commands=bool(d.get("slash_commands", False)),
+            prefix=os.environ.get("BOT_PREFIX", str(d.get("prefix", "!"))),
+            slash_commands=_env_bool("BOT_SLASH_COMMANDS",
+                                     bool(d.get("slash_commands", False))),
             ignore_other_bots=bool(d.get("ignore_other_bots", True)),
         ),
         ai=AIConfig(
-            enabled=bool(a.get("enabled", False)),
+            enabled=_env_bool("BOT_AI_ENABLED", bool(a.get("enabled", False))),
             overall_timeout_seconds=float(a.get("overall_timeout_seconds", 60.0)),
             max_retries_per_provider=int(a.get("max_retries_per_provider", 1)),
             daily_token_budget_per_user=int(a.get("daily_token_budget_per_user", 200_000)),
@@ -165,11 +174,12 @@ def load_config(path: str | Path | None = None) -> AppConfig:
             history_messages_per_channel=int(a.get("history_messages_per_channel", 10)),
             providers=_providers(a.get("providers", [])),
         ),
-        database_path=str(raw.get("database_path", "data/bot.db")),
+        database_path=os.environ.get(
+            "BOT_DATABASE_PATH", str(raw.get("database_path", "data/bot.db"))),
         owner_ids=tuple(int(x) for x in raw.get("owner_ids", [])),
-        language=str(raw.get("language", "es")).lower(),
+        language=os.environ.get("BOT_LANGUAGE", str(raw.get("language", "es"))).lower(),
         modules=tuple(raw.get("modules", AppConfig().modules)),
-        log_level=str(raw.get("log_level", "INFO")).upper(),
+        log_level=os.environ.get("BOT_LOG_LEVEL", str(raw.get("log_level", "INFO"))).upper(),
         source_path=source,
     )
     validate(cfg)
@@ -178,4 +188,9 @@ def load_config(path: str | Path | None = None) -> AppConfig:
 
 def default_config_path() -> Path:
     env = os.environ.get("BOT_CONFIG")
-    return Path(env) if env else Path("config.toml")
+    if env:
+        return Path(env)
+    if Path("config.toml").exists():
+        return Path("config.toml")
+    # Render Secret Files: /etc/secrets/<nombre> (ver docs/RENDER.md)
+    return Path("/etc/secrets/config.toml")
