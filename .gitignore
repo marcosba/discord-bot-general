@@ -1,0 +1,18 @@
+# Secretos y estado local (nunca al repo)
+.env
+config.toml
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
